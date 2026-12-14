@@ -37,6 +37,8 @@ typedef void (^FBVoidCallback)(void);
 
 - (void)containerCreated:(id<FBFlutterContainer>)container;
 - (void)containerWillAppear:(id<FBFlutterContainer>)container;
+- (void)containerWillAppear:(id<FBFlutterContainer>)container
+                 completion:(void (^)(NSError *error))completion;
 - (void)containerAppeared:(id<FBFlutterContainer>)container;
 - (void)containerDisappeared:(id<FBFlutterContainer>)container;
 - (void)containerDestroyed:(id<FBFlutterContainer>)container;

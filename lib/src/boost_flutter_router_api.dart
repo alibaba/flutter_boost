@@ -31,6 +31,7 @@ class BoostFlutterRouterApi extends FlutterRouterApi {
           param.pageName, true /* isFromHost */, true /* isFlutterPage */,
           withContainer: true,
           uniqueId: param.uniqueId,
+          opaque: param.opaque ?? true,
           arguments: Map<String, dynamic>.from(
               param.arguments ?? <String, dynamic>{}));
     });

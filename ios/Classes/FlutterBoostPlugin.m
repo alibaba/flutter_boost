@@ -43,6 +43,11 @@
 }
 
 - (void)containerWillAppear:(id<FBFlutterContainer>)vc {
+  [self containerWillAppear:vc completion:nil];
+}
+
+- (void)containerWillAppear:(id<FBFlutterContainer>)vc
+                 completion:(void (^)(NSError *error))completion {
   FBCommonParams* params = [[FBCommonParams alloc] init];
   params.pageName = vc.name;
   params.arguments = vc.params;
@@ -51,6 +56,9 @@
 
   [self.flutterApi pushRouteParam:params
                        completion:^(NSError * e) {
+                         if (completion) {
+                           completion(e);
+                         }
                        }];
   [self.containerManager activeContainer:vc
                              forUniqueId:vc.uniqueIDString];

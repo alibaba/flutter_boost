@@ -47,6 +47,17 @@ class BoostContainer extends ChangeNotifier {
   /// The [GlobalKey] to get the [NavigatorExt] in this container
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
 
+  /// Whether this container is currently hidden behind another native/Flutter container.
+  /// Driven by host container show/hide and stack transitions to block ghost pointer events
+  /// when the shared engine is attached before a new route finishes switching.
+  final ValueNotifier<bool> isContainerHidden = ValueNotifier<bool>(false);
+
+  void setContainerHidden(bool hidden) {
+    if (isContainerHidden.value != hidden) {
+      isContainerHidden.value = hidden;
+    }
+  }
+
   /// intercept page's backPressed event
   VoidCallback? backPressedHandler;
 
@@ -82,6 +93,12 @@ class BoostContainer extends ChangeNotifier {
       page.didComplete(result);
     }
     return retVal;
+  }
+
+  @override
+  void dispose() {
+    isContainerHidden.dispose();
+    super.dispose();
   }
 
   @override
@@ -150,23 +167,32 @@ class BoostContainerState extends State<BoostContainerWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return HeroControllerScope(
-        controller: HeroController(),
-        child: NavigatorExt(
-          key: container._navKey,
-          pages: List<Page<dynamic>>.of(container.pages),
-          onPopPage: (route, result) {
-            if (route.didPop(result)) {
-              assert(route.settings is BoostPage);
-              _updatePagesList(route.settings as BoostPage, result);
-              return true;
-            }
-            return false;
-          },
-          observers: <NavigatorObserver>[
-            BoostNavigatorObserver(),
-          ],
-        ));
+    return ValueListenableBuilder<bool>(
+      valueListenable: container.isContainerHidden,
+      builder: (BuildContext context, bool hidden, Widget? child) {
+        return IgnorePointer(
+          ignoring: hidden,
+          child: child,
+        );
+      },
+      child: HeroControllerScope(
+          controller: HeroController(),
+          child: NavigatorExt(
+            key: container._navKey,
+            pages: List<Page<dynamic>>.of(container.pages),
+            onPopPage: (route, result) {
+              if (route.didPop(result)) {
+                assert(route.settings is BoostPage);
+                _updatePagesList(route.settings as BoostPage, result);
+                return true;
+              }
+              return false;
+            },
+            observers: <NavigatorObserver>[
+              BoostNavigatorObserver(),
+            ],
+          )),
+    );
   }
 
   @override

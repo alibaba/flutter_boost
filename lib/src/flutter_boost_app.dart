@@ -281,6 +281,7 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
         pushContainer(name,
             uniqueId: pushOption.uniqueId,
             isFromHost: isFromHost,
+            opaque: opaque,
             arguments: pushOption.arguments);
       } else {
         if (isFlutterPage) {
@@ -341,11 +342,16 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
   void pushContainer(String? pageName,
       {String? uniqueId,
       bool isFromHost = false,
+      bool opaque = true,
       Map<String, dynamic>? arguments}) {
     _cancelActivePointers();
     final existed = _findContainerByUniqueId(uniqueId);
     if (existed != null) {
+      existed.setContainerHidden(false);
       if (topContainer?.pageInfo.uniqueId != uniqueId) {
+        if (opaque) {
+          topContainer?.setContainerHidden(true);
+        }
         _containers.remove(existed);
         _containers.add(existed);
 
@@ -360,6 +366,9 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
           withContainer: true);
       final container = _createContainer(pageInfo);
       final previousContainer = topContainer;
+      if (opaque) {
+        previousContainer?.setContainerHidden(true);
+      }
       _containers.add(container);
       BoostLifecycleBinding.instance
           .containerDidPush(container, previousContainer);
@@ -596,6 +605,9 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
     final container = _findContainerByUniqueId(uniqueId);
     if (container != null) {
       _containers.remove(container);
+      // Ensure the newly exposed top container is never left locked even if
+      // native onContainerShow is delayed or dropped.
+      topContainer?.setContainerHidden(false);
       BoostLifecycleBinding.instance.containerDidPop(container, topContainer);
 
       //remove the overlayEntry matching this container
@@ -643,6 +655,7 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
   void onContainerShow(CommonParams params) {
     final container = _findContainerByUniqueId(params.uniqueId);
     if (container != null) {
+      container.setContainerHidden(false);
       BoostLifecycleBinding.instance.containerDidShow(container);
     }
   }
@@ -650,6 +663,8 @@ class FlutterBoostAppState extends State<FlutterBoostApp> {
   void onContainerHide(CommonParams params) {
     final container = _findContainerByUniqueId(params.uniqueId);
     if (container != null) {
+      container.setContainerHidden(true);
+      _cancelActivePointers();
       BoostLifecycleBinding.instance.containerDidHide(container);
     }
   }
