@@ -23,6 +23,7 @@
  */
 
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import "FBFlutterViewContainer.h"
 #import "FlutterBoost.h"
 #import "FBLifecycle.h"
@@ -66,6 +67,50 @@ _Pragma("clang diagnostic pop")
 @end
 #pragma pop
 
+static const NSTimeInterval kFBPushRouteGuardTimeoutSeconds = 1.5;
+static const NSInteger kFBPushRouteGuardPresentFrames = 2;
+
+/// Waits for N vsync ticks on the main run loop before invoking the callback once.
+@interface FBPushRouteFrameWaiter : NSObject
+@property (nonatomic, assign) NSInteger remaining;
+@property (nonatomic, strong, nullable) CADisplayLink *displayLink;
+@property (nonatomic, copy, nullable) dispatch_block_t block;
++ (instancetype)waitFrames:(NSInteger)frames then:(dispatch_block_t)block;
+- (void)invalidate;
+@end
+
+@implementation FBPushRouteFrameWaiter
+
++ (instancetype)waitFrames:(NSInteger)frames then:(dispatch_block_t)block {
+  FBPushRouteFrameWaiter *waiter = [[FBPushRouteFrameWaiter alloc] init];
+  waiter.remaining = frames > 0 ? frames : 1;
+  waiter.block = block;
+  waiter.displayLink = [CADisplayLink displayLinkWithTarget:waiter
+                                                   selector:@selector(onFrame:)];
+  [waiter.displayLink addToRunLoop:[NSRunLoop mainRunLoop]
+                           forMode:NSRunLoopCommonModes];
+  return waiter;
+}
+
+- (void)onFrame:(CADisplayLink *)link {
+  if (--self.remaining > 0) {
+    return;
+  }
+  dispatch_block_t callback = self.block;
+  [self invalidate];
+  if (callback) {
+    callback();
+  }
+}
+
+- (void)invalidate {
+  [self.displayLink invalidate];
+  self.displayLink = nil;
+  self.block = nil;
+}
+
+@end
+
 @interface FBFlutterViewContainer ()
 @property (nonatomic,strong,readwrite) NSDictionary *params;
 @property (nonatomic,copy) NSString *uniqueId;
@@ -74,6 +119,11 @@ _Pragma("clang diagnostic pop")
 @property (nonatomic, assign) BOOL opaque;
 @property (nonatomic, strong) FBVoidCallback removeEventCallback;
 @property (nonatomic, strong) UIScreenEdgePanGestureRecognizer* leftEdgeGesture;
+@property (nonatomic, strong, nullable) UIView *pushRouteGuardView;
+@property (nonatomic, strong, nullable) FBPushRouteFrameWaiter *pushRouteFrameWaiter;
+@property (nonatomic, assign) NSUInteger pushRouteGuardGeneration;
+@property (nonatomic, assign) BOOL pushRouteReady;
+@property (nonatomic, assign) BOOL pushRouteGuardActive;
 @end
 
 @implementation FBFlutterViewContainer
@@ -180,6 +230,8 @@ _Pragma("clang diagnostic pop")
 
 - (void)didMoveToParentViewController:(UIViewController *)parent {
   if (!parent) {
+    self.pushRouteReady = NO;
+    [self cancelPushRouteGuard];
     //当VC被移出parent时，就通知flutter层销毁page
     [self detachFlutterEngineIfNeeded];
     [self notifyWillDealloc];
@@ -189,6 +241,7 @@ _Pragma("clang diagnostic pop")
 
 - (void)dismissViewControllerAnimated:(BOOL)flag
                            completion:(void (^)(void))completion {
+  [self cancelPushRouteGuard];
   [super dismissViewControllerAnimated:flag
                             completion:^() {
                               if (completion) {
@@ -201,6 +254,8 @@ _Pragma("clang diagnostic pop")
 }
 
 - (void)dealloc {
+  [self.pushRouteFrameWaiter invalidate];
+  self.pushRouteFrameWaiter = nil;
   if (self.removeEventCallback != nil) {
     self.removeEventCallback();
   }
@@ -276,21 +331,172 @@ _Pragma("clang diagnostic pop")
   }
 }
 
+#pragma mark - PushRoute Guard
+
+- (BOOL)shouldActivatePushRouteGuard {
+  if (!ENGINE) {
+    return NO;
+  }
+  if (ENGINE.viewController == self && self.pushRouteReady) {
+    return NO;
+  }
+  return YES;
+}
+
+- (NSUInteger)activatePushRouteGuard {
+  [self.pushRouteFrameWaiter invalidate];
+  self.pushRouteFrameWaiter = nil;
+
+  NSUInteger generation = ++self.pushRouteGuardGeneration;
+  self.pushRouteReady = NO;
+  self.pushRouteGuardActive = YES;
+
+  UIView *rootView = self.view;
+  UIView *guardView = self.pushRouteGuardView;
+  if (!guardView) {
+    guardView = [[UIView alloc] initWithFrame:rootView.bounds];
+    self.pushRouteGuardView = guardView;
+  }
+  guardView.frame = rootView.bounds;
+  guardView.autoresizingMask =
+      UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  guardView.userInteractionEnabled = YES;
+  guardView.accessibilityElementsHidden = YES;
+  if (self.opaque) {
+    UIColor *opaqueColor = rootView.backgroundColor;
+    if (!opaqueColor || [opaqueColor isEqual:UIColor.clearColor]) {
+      opaqueColor = UIColor.whiteColor;
+    }
+    guardView.backgroundColor = opaqueColor;
+    guardView.opaque = YES;
+  } else {
+    guardView.backgroundColor = UIColor.clearColor;
+    guardView.opaque = NO;
+  }
+
+  if (guardView.superview != rootView) {
+    [rootView addSubview:guardView];
+  }
+  [rootView bringSubviewToFront:guardView];
+
+  __weak typeof(self) weakSelf = self;
+  dispatch_after(
+      dispatch_time(DISPATCH_TIME_NOW,
+                    (int64_t)(kFBPushRouteGuardTimeoutSeconds * NSEC_PER_SEC)),
+      dispatch_get_main_queue(), ^{
+        [weakSelf releasePushRouteGuardForGeneration:generation markReady:NO];
+      });
+  return generation;
+}
+
+- (void)handlePushRouteCompletedForGeneration:(NSUInteger)generation
+                                        error:(nullable NSError *)error {
+  if (!self.pushRouteGuardActive ||
+      generation != self.pushRouteGuardGeneration) {
+    return;
+  }
+  if (self.engine.viewController != self || error != nil) {
+    [self releasePushRouteGuardForGeneration:generation markReady:NO];
+    return;
+  }
+  [self.pushRouteFrameWaiter invalidate];
+  __weak typeof(self) weakSelf = self;
+  self.pushRouteFrameWaiter =
+      [FBPushRouteFrameWaiter waitFrames:kFBPushRouteGuardPresentFrames
+                                    then:^{
+                                      [weakSelf
+                                          releasePushRouteGuardForGeneration:generation
+                                                                   markReady:YES];
+                                    }];
+}
+
+- (void)releasePushRouteGuardForGeneration:(NSUInteger)generation
+                                 markReady:(BOOL)markReady {
+  if (!self.pushRouteGuardActive ||
+      generation != self.pushRouteGuardGeneration) {
+    return;
+  }
+  self.pushRouteGuardActive = NO;
+  [self.pushRouteFrameWaiter invalidate];
+  self.pushRouteFrameWaiter = nil;
+  if (markReady) {
+    self.pushRouteReady = YES;
+  }
+  [self.pushRouteGuardView removeFromSuperview];
+  self.pushRouteGuardView = nil;
+}
+
+- (void)cancelPushRouteGuard {
+  if (!self.pushRouteGuardActive) {
+    [self.pushRouteFrameWaiter invalidate];
+    self.pushRouteFrameWaiter = nil;
+    if (self.pushRouteGuardView.superview != nil) {
+      [self.pushRouteGuardView removeFromSuperview];
+      self.pushRouteGuardView = nil;
+    }
+    return;
+  }
+  NSUInteger activeGen = self.pushRouteGuardGeneration;
+  [self releasePushRouteGuardForGeneration:activeGen markReady:NO];
+  self.pushRouteGuardGeneration++;
+}
+
 #pragma mark - Life circle methods
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  if (self.pushRouteGuardView &&
+      self.pushRouteGuardView.superview == self.view) {
+    self.pushRouteGuardView.frame = self.view.bounds;
+    [self.view bringSubviewToFront:self.pushRouteGuardView];
+  }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
   self.currentFBAppearState = FBWaitForSurfaceUpdatedYes;
-  [FB_PLUGIN containerWillAppear:self];
+  BOOL shouldGuard = [self shouldActivatePushRouteGuard];
+  NSUInteger guardGeneration = 0;
+  if (shouldGuard) {
+    guardGeneration = [self activatePushRouteGuard];
+  }
+
+  FlutterBoostPlugin *plugin = FB_PLUGIN;
+  if (shouldGuard && plugin) {
+    __weak typeof(self) weakSelf = self;
+    [plugin containerWillAppear:self
+                     completion:^(NSError * _Nullable error) {
+                       void (^handleReply)(void) = ^{
+                         [weakSelf
+                             handlePushRouteCompletedForGeneration:guardGeneration
+                                                             error:error];
+                       };
+                       if (NSThread.isMainThread) {
+                         handleReply();
+                       } else {
+                         dispatch_async(dispatch_get_main_queue(), handleReply);
+                       }
+                     }];
+  } else {
+    if (shouldGuard) {
+      [self releasePushRouteGuardForGeneration:guardGeneration markReady:NO];
+    }
+    [plugin containerWillAppear:self];
+  }
 
   // For new page we should attach flutter view in view will appear
   // for better performance.
   [self attatchFlutterEngine];
 
   [super bridge_viewWillAppear:animated];
+  if (shouldGuard && self.pushRouteGuardActive &&
+      guardGeneration == self.pushRouteGuardGeneration &&
+      self.pushRouteGuardView) {
+    self.pushRouteGuardView.frame = self.view.bounds;
+    if (self.pushRouteGuardView.superview != self.view) {
+      [self.view addSubview:self.pushRouteGuardView];
+    }
+    [self.view bringSubviewToFront:self.pushRouteGuardView];
+  }
   [self.view setNeedsLayout];//TODO:通过param来设定
 }
 
@@ -317,11 +523,14 @@ _Pragma("clang diagnostic pop")
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
+  [self cancelPushRouteGuard];
   [[[UIApplication sharedApplication] keyWindow] endEditing:YES];
   [super viewWillDisappear:animated];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
+  self.pushRouteReady = NO;
+  [self cancelPushRouteGuard];
   [super bridge_viewDidDisappear:animated];
   [FB_PLUGIN containerDisappeared:self];
 }
