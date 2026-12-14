@@ -595,6 +595,13 @@ static const NSInteger kFBPushRouteGuardPresentFrames = 2;
   [super touchesCancelled:touches withEvent:event];
 }
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+  if (self.pushRouteGuardActive) {
+    return NO;
+  }
+  return YES;
+}
+
 - (void)installSplashScreenViewIfNecessary {
   //Do nothing.
 }
