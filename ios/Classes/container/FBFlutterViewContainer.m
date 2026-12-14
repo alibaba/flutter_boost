@@ -70,6 +70,41 @@ _Pragma("clang diagnostic pop")
 static const NSTimeInterval kFBPushRouteGuardTimeoutSeconds = 1.5;
 static const NSInteger kFBPushRouteGuardPresentFrames = 2;
 
+/// Swallows touch and press events without forwarding them up the UIResponder
+/// chain to FlutterViewController -> FlutterEngine while a single-engine route
+/// transition is in flight. Does not attach its own UIGestureRecognizer so
+/// ancestor edge-swipe back gestures remain unaffected.
+@interface FBPushRouteGuardView : UIView
+@end
+
+@implementation FBPushRouteGuardView
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(nullable UIEvent *)event {
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(nullable UIEvent *)event {
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(nullable UIEvent *)event {
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(nullable UIEvent *)event {
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+}
+
+- (void)pressesChanged:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+}
+
+@end
+
 /// Waits for N vsync ticks on the main run loop before invoking the callback once.
 @interface FBPushRouteFrameWaiter : NSObject
 @property (nonatomic, assign) NSInteger remaining;
@@ -354,7 +389,7 @@ static const NSInteger kFBPushRouteGuardPresentFrames = 2;
   UIView *rootView = self.view;
   UIView *guardView = self.pushRouteGuardView;
   if (!guardView) {
-    guardView = [[UIView alloc] initWithFrame:rootView.bounds];
+    guardView = [[FBPushRouteGuardView alloc] initWithFrame:rootView.bounds];
     self.pushRouteGuardView = guardView;
   }
   guardView.frame = rootView.bounds;
@@ -533,6 +568,31 @@ static const NSInteger kFBPushRouteGuardPresentFrames = 2;
   [self cancelPushRouteGuard];
   [super bridge_viewDidDisappear:animated];
   [FB_PLUGIN containerDisappeared:self];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  if (self.pushRouteGuardActive) {
+    return;
+  }
+  [super touchesBegan:touches withEvent:event];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  if (self.pushRouteGuardActive) {
+    return;
+  }
+  [super touchesMoved:touches withEvent:event];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  if (self.pushRouteGuardActive) {
+    return;
+  }
+  [super touchesEnded:touches withEvent:event];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [super touchesCancelled:touches withEvent:event];
 }
 
 - (void)installSplashScreenViewIfNecessary {
